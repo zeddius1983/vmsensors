@@ -24,6 +24,10 @@ struct Cli {
     /// Override virtio-serial port path (default: \\.\Global\org.vmsensors.v1)
     #[arg(long, value_name = "PATH")]
     port: Option<String>,
+
+    /// Force-enable HWiNFO64 Custom Sensors registry export
+    #[arg(long)]
+    hwinfo: bool,
 }
 
 fn main() -> Result<()> {
@@ -39,6 +43,9 @@ fn main() -> Result<()> {
     let mut cfg = GuestConfig::load(cli.config.as_deref())?;
     if let Some(port) = cli.port {
         cfg.port_path = port;
+    }
+    if cli.hwinfo {
+        cfg.hwinfo_export = true;
     }
     cfg.validate()?;
 
@@ -66,9 +73,10 @@ mod win_entry {
     use std::time::Duration;
 
     use anyhow::Result;
-    use tracing::{error, info};
+    use tracing::{error, info, warn};
     use vmsensors_protocol::TelemetryFrame;
     use vmsensors_win::config::GuestConfig;
+    use vmsensors_win::hwinfo::HwinfoExporter;
     use vmsensors_win::perflib::{PerflibProvider, TelemetryExporter};
     use vmsensors_win::serial::run_reader_loop;
     use windows::Win32::System::Console::SetConsoleCtrlHandler;
@@ -84,29 +92,43 @@ mod win_entry {
     static CONSOLE_STOP: OnceLock<Arc<AtomicBool>> = OnceLock::new();
     static SERVICE_CONFIG: OnceLock<GuestConfig> = OnceLock::new();
 
-    struct ConsoleExporter {
+    struct CompositeExporter {
         perflib: Option<PerflibProvider>,
+        hwinfo: Option<HwinfoExporter>,
+        log_frames: bool,
     }
 
-    impl TelemetryExporter for ConsoleExporter {
+    impl TelemetryExporter for CompositeExporter {
         fn publish(&mut self, frame: &TelemetryFrame) -> Result<()> {
             if let Some(p) = &mut self.perflib {
-                p.publish(frame)?;
+                if let Err(err) = p.publish(frame) {
+                    warn!(error = %err, "Perflib v2 publish failed");
+                }
             }
-            info!(
-                ts_ms = frame.ts_ms,
-                cores = frame.cpu_cores.len(),
-                sensors = frame.sensors.len(),
-                pkg_temp_c = ?frame.cpu_package.as_ref().and_then(|p| p.temp_c),
-                pkg_power_w = ?frame.cpu_package.as_ref().and_then(|p| p.power_w),
-                "received telemetry frame"
-            );
+            if let Some(h) = &mut self.hwinfo {
+                if let Err(err) = h.publish(frame) {
+                    warn!(error = %err, "HWiNFO64 publish failed");
+                }
+            }
+            if self.log_frames {
+                info!(
+                    ts_ms = frame.ts_ms,
+                    cores = frame.cpu_cores.len(),
+                    sensors = frame.sensors.len(),
+                    pkg_temp_c = ?frame.cpu_package.as_ref().and_then(|p| p.temp_c),
+                    pkg_power_w = ?frame.cpu_package.as_ref().and_then(|p| p.power_w),
+                    "received telemetry frame"
+                );
+            }
             Ok(())
         }
 
         fn clear_stale(&mut self) -> Result<()> {
             if let Some(p) = &mut self.perflib {
-                p.clear_stale()?;
+                let _ = p.clear_stale();
+            }
+            if let Some(h) = &mut self.hwinfo {
+                let _ = h.clear_stale();
             }
             Ok(())
         }
@@ -122,7 +144,11 @@ mod win_entry {
     }
 
     pub fn run_console(cfg: &GuestConfig) -> Result<()> {
-        info!(port = %cfg.port_path, "running vmsensors-win in --console mode (Ctrl-C to exit)");
+        info!(
+            port = %cfg.port_path,
+            hwinfo_export = cfg.hwinfo_export,
+            "running vmsensors-win in --console mode (Ctrl-C to exit)"
+        );
 
         let stop_flag = Arc::new(AtomicBool::new(false));
         let _ = CONSOLE_STOP.set(Arc::clone(&stop_flag));
@@ -138,13 +164,22 @@ mod win_entry {
             Err(err) => {
                 error!(
                     error = %err,
-                    "Perflib v2 provider failed to start (run install.ps1 / lodctr first); continuing in log-only mode"
+                    "Perflib v2 provider failed to start (run install.ps1 / lodctr first); continuing without Perflib"
                 );
                 None
             }
         };
 
-        let mut exporter = ConsoleExporter { perflib };
+        let hwinfo = cfg.hwinfo_export.then(|| {
+            info!("HWiNFO64 Custom Sensors registry exporter enabled");
+            HwinfoExporter::new(true)
+        });
+
+        let mut exporter = CompositeExporter {
+            perflib,
+            hwinfo,
+            log_frames: true,
+        };
         run_reader_loop(cfg, &mut exporter, &stop_flag)
     }
 
@@ -189,7 +224,17 @@ mod win_entry {
         })?;
 
         let cfg = SERVICE_CONFIG.get().cloned().unwrap_or_default();
-        let mut provider = PerflibProvider::start()?;
+        let perflib = PerflibProvider::start()?;
+        let hwinfo = cfg.hwinfo_export.then(|| {
+            info!("HWiNFO64 Custom Sensors registry exporter enabled");
+            HwinfoExporter::new(false)
+        });
+
+        let mut exporter = CompositeExporter {
+            perflib: Some(perflib),
+            hwinfo,
+            log_frames: false,
+        };
 
         status_handle.set_service_status(ServiceStatus {
             service_type: ServiceType::OWN_PROCESS,
@@ -201,7 +246,7 @@ mod win_entry {
             process_id: None,
         })?;
 
-        let run_result = run_reader_loop(&cfg, &mut provider, &stop_flag);
+        let run_result = run_reader_loop(&cfg, &mut exporter, &stop_flag);
 
         status_handle.set_service_status(ServiceStatus {
             service_type: ServiceType::OWN_PROCESS,

@@ -4,7 +4,7 @@
 
 `vmsensors` lets you monitor real host CPU temperatures, per-core frequencies, power/voltages, NVMe temperatures, and chassis/CPU fan speeds directly inside your Windows 11 VM—using standard tools like `perfmon.exe`, PowerShell `Get-Counter`, RTSS (`PerfCounter.dll`), and HWiNFO64—over a low-overhead `virtio-serial` channel with no network exposure required.
 
-> **Status**: Active development (Phase 1 Protocol, Phase 2 Linux Host Daemon, and Phase 3 Windows 11 Guest Service & Perflib v2 complete; Phase 4 HWiNFO64 Exporter next). See [`docs/PLAN.md`](docs/PLAN.md) for the full roadmap.
+> **Status**: Active development (Phase 1 Protocol, Phase 2 Linux Host Daemon, Phase 3 Windows 11 Perflib v2 Service, and Phase 4 HWiNFO64 Custom Sensors Exporter complete; Phase 5 Release Packaging next). See [`docs/PLAN.md`](docs/PLAN.md) for the full roadmap.
 
 ---
 

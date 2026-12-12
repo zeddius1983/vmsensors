@@ -1,8 +1,9 @@
 # Known & Anticipated Pitfalls
 
-## 1. Windows Service Session 0 vs. HWiNFO64 `HKCU`
+## 1. Windows Service Session 0 vs. HWiNFO64 `HKCU` & Registry Units
 - **Pitfall**: Writing to `HKCU\Software\HWiNFO64\Sensors\Custom` from a Windows Service running as `LocalSystem` writes to `HKEY_USERS\.DEFAULT`, which HWiNFO64 running under the interactive user will never see.
-- **Mitigation**: Resolve the active console session's user SID (`WTSGetActiveConsoleSessionId` + `WTSQueryUserToken`) and write under `HKEY_USERS\<SID>\...`. Gracefully skip writes when no interactive user is logged in.
+- **Mitigation**: Resolve the active console session's user SID (`WTSGetActiveConsoleSessionId` + `WTSQueryUserToken` + `GetTokenInformation(TokenUser)` + `ConvertSidToStringSidW`) and write under `HKEY_USERS\<SID>\Software\HWiNFO64\Sensors\Custom`. Gracefully skip writes when no interactive user is logged in, and fall back to `HKCU` in `--console` mode.
+- **Units & Staleness**: HWiNFO64 `Volt*` keys expect **Volts** (`V`, e.g., `"1.245"`), `Power*` expects **Watts** (`W`), `Temp*` expects **°C** with dot-decimal formatting (`"47.4"`). On staleness timeout, zero `Value` to `"0"` rather than deleting keys so live HWiNFO64 layouts update immediately without requiring a sensor reset.
 
 ## 2. Frozen Telemetry After Host Disconnect
 - **Pitfall**: If `vmsensors-host` stops or the virtio-serial stream stalls, Perflib v2 retains the last pushed counter values indefinitely, causing monitoring overlays (RTSS/PerfMon) to show stale temperatures.
