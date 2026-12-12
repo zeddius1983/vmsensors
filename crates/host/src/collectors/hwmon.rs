@@ -112,19 +112,12 @@ impl HwmonCollector {
             chips.push((dir, chip));
         }
 
-        let mut chip_seen: HashMap<String, usize> = HashMap::new();
         let mut discovered = Vec::new();
 
         for (dir, chip) in chips {
-            let idx = *chip_seen.entry(chip.clone()).or_insert(0);
-            *chip_seen.get_mut(&chip).unwrap() += 1;
-
             let is_storage_chip = chip == "nvme" || chip == "drivetemp";
-            let prefix = if is_storage_chip || chip_counts[&chip] > 1 {
-                format!("{chip}{idx}")
-            } else {
-                chip.clone()
-            };
+            let duplicate_chip = chip_counts[&chip] > 1;
+            let prefix = device_prefix(&dir, &chip, is_storage_chip, duplicate_chip);
 
             let Ok(files) = std::fs::read_dir(&dir) else {
                 continue;
@@ -254,6 +247,39 @@ fn classify_hwmon_file(chip: &str, fname: &str) -> Option<(String, SensorKind, f
     }
 }
 
+fn device_prefix(dir: &Path, chip: &str, is_storage_chip: bool, duplicate_chip: bool) -> String {
+    if !is_storage_chip && !duplicate_chip {
+        return chip.to_string();
+    }
+
+    // Prefer persistent sysfs `device` symlink identity (e.g., `../../nvme0` -> `"nvme0"`,
+    // SCSI `0:0:0:0` -> `"drivetemp_0_0_0_0"`, I2C `1-0050` -> `"spd5118_1_0050"`).
+    if let Ok(target) = std::fs::read_link(dir.join("device")) {
+        if let Some(dev_name) = target.file_name().and_then(|n| n.to_str()) {
+            let slug = slugify(dev_name);
+            if !slug.is_empty() {
+                if slug.starts_with(chip) {
+                    return slug;
+                }
+                return format!("{chip}_{slug}");
+            }
+        }
+    }
+
+    // Fallback to the stable hwmon directory index (`hwmon1` -> `<chip>1`) rather than
+    // positional scan order so removing an earlier device never renumbers remaining ones.
+    if let Some(hwmon_idx) = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_prefix("hwmon"))
+        .filter(|s| !s.is_empty())
+    {
+        return format!("{chip}{hwmon_idx}");
+    }
+
+    chip.to_string()
+}
+
 fn slugify(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut prev_underscore = false;
@@ -352,5 +378,49 @@ mod tests {
             .expect("nct6775:in0");
         assert_eq!(vcore.kind, SensorKind::VoltageMv);
         assert_eq!(vcore.value, 1240.0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preserves_storage_device_id_when_earlier_drive_disappears() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let h0 = dir.path().join("hwmon0");
+        let h1 = dir.path().join("hwmon1");
+        std::fs::create_dir_all(&h0).unwrap();
+        std::fs::create_dir_all(&h1).unwrap();
+
+        symlink("../../nvme0", h0.join("device")).unwrap();
+        std::fs::write(h0.join("name"), "nvme\n").unwrap();
+        std::fs::write(h0.join("temp1_label"), "Composite\n").unwrap();
+        std::fs::write(h0.join("temp1_input"), "40000\n").unwrap();
+
+        symlink("../../nvme1", h1.join("device")).unwrap();
+        std::fs::write(h1.join("name"), "nvme\n").unwrap();
+        std::fs::write(h1.join("temp1_label"), "Composite\n").unwrap();
+        std::fs::write(h1.join("temp1_input"), "35000\n").unwrap();
+
+        let cfg = HwmonConfig {
+            rescan_secs: 0,
+            ..Default::default()
+        };
+        let mut collector = HwmonCollector::with_root(dir.path().to_path_buf(), cfg);
+
+        let mut frame1 = TelemetryFrame::new(1000);
+        collector.collect(&mut frame1).unwrap();
+        assert_eq!(frame1.sensors.len(), 2);
+        assert_eq!(frame1.sensors[0].id, "nvme0:composite");
+        assert_eq!(frame1.sensors[1].id, "nvme1:composite");
+
+        // Remove drive 0 and force a rescan: drive 1 must remain `nvme1:composite`.
+        std::fs::remove_dir_all(&h0).unwrap();
+        collector.scan().unwrap();
+
+        let mut frame2 = TelemetryFrame::new(2000);
+        collector.collect(&mut frame2).unwrap();
+        assert_eq!(frame2.sensors.len(), 1);
+        assert_eq!(frame2.sensors[0].id, "nvme1:composite");
+        assert_eq!(frame2.sensors[0].value, 35.0);
     }
 }
