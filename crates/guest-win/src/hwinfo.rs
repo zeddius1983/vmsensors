@@ -252,7 +252,7 @@ pub fn build_hwinfo_entries(frame: &TelemetryFrame) -> Vec<HwinfoEntry> {
 
 #[cfg(windows)]
 mod imp {
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use std::ffi::c_void;
 
     use anyhow::{bail, Result};
@@ -285,7 +285,7 @@ mod imp {
         prefer_current_user_fallback: bool,
         last_target: Option<TargetHive>,
         known_names: HashMap<String, String>,
-        active_paths: Vec<String>,
+        active_paths: HashSet<String>,
     }
 
     impl HwinfoExporter {
@@ -299,7 +299,7 @@ mod imp {
                 prefer_current_user_fallback,
                 last_target: None,
                 known_names: HashMap::new(),
-                active_paths: Vec::new(),
+                active_paths: HashSet::new(),
             }
         }
 
@@ -351,11 +351,12 @@ mod imp {
             if self.last_target.as_ref() != Some(&target) {
                 info!(?target, "HWiNFO64 registry target resolved");
                 self.known_names.clear();
+                self.active_paths.clear();
                 self.last_target = Some(target.clone());
             }
 
             let entries = build_hwinfo_entries(frame);
-            self.active_paths.clear();
+            let mut new_paths = HashSet::with_capacity(entries.len());
 
             for entry in &entries {
                 if let Err(err) = self.write_entry(&target, entry) {
@@ -367,9 +368,16 @@ mod imp {
                     );
                 } else {
                     let rel = format!(r"{}\{}", entry.group, entry.subkey);
-                    self.active_paths.push(rel);
+                    new_paths.insert(rel);
                 }
             }
+
+            // Zero values for sensors that were present previously but absent in this frame
+            // so HWiNFO64 never displays frozen readings when a collector degrades transiently.
+            for removed in self.active_paths.difference(&new_paths) {
+                zero_path(&target, removed);
+            }
+            self.active_paths = new_paths;
 
             Ok(())
         }
@@ -380,20 +388,20 @@ mod imp {
             };
 
             for rel in &self.active_paths {
-                let (root, full_subkey) = match &target {
-                    TargetHive::UserSid(sid) => {
-                        (HKEY_USERS, format!(r"{sid}\{CUSTOM_SUBKEY}\{rel}"))
-                    }
-                    TargetHive::CurrentUser => {
-                        (HKEY_CURRENT_USER, format!(r"{CUSTOM_SUBKEY}\{rel}"))
-                    }
-                };
-                if let Ok(key) = create_reg_key(root, &full_subkey) {
-                    let _ = set_reg_sz(key.0, "Value", "0");
-                }
+                zero_path(&target, rel);
             }
 
             Ok(())
+        }
+    }
+
+    fn zero_path(target: &TargetHive, rel: &str) {
+        let (root, full_subkey) = match target {
+            TargetHive::UserSid(sid) => (HKEY_USERS, format!(r"{sid}\{CUSTOM_SUBKEY}\{rel}")),
+            TargetHive::CurrentUser => (HKEY_CURRENT_USER, format!(r"{CUSTOM_SUBKEY}\{rel}")),
+        };
+        if let Ok(key) = create_reg_key(root, &full_subkey) {
+            let _ = set_reg_sz(key.0, "Value", "0");
         }
     }
 

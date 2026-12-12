@@ -161,15 +161,11 @@ mod imp {
                             let _ = exporter.clear_stale();
                         }
                         if stop_flag.load(Ordering::Relaxed) {
-                            unsafe {
-                                let _ = CancelIoEx(port.0, Some(&overlapped));
-                            }
+                            cancel_and_wait(port.0, &overlapped);
                             return Ok(());
                         }
                     } else {
-                        unsafe {
-                            let _ = CancelIoEx(port.0, Some(&overlapped));
-                        }
+                        cancel_and_wait(port.0, &overlapped);
                         bail!("WaitForSingleObject failed with status {}", wait.0);
                     }
                 }
@@ -192,9 +188,26 @@ mod imp {
                     }
                 }
             }
+
+            // Check staleness on every read iteration so continuous malformed or
+            // unsupported-version traffic cannot keep previous counters alive.
+            if staleness.check_transition_to_stale(Instant::now()) {
+                warn!("no valid telemetry frame within staleness window; clearing counters");
+                let _ = exporter.clear_stale();
+            }
         }
 
         Ok(())
+    }
+
+    /// Cancels a pending overlapped I/O request and waits for completion so the caller's
+    /// stack-allocated `OVERLAPPED` and read buffer remain valid until the driver finishes.
+    fn cancel_and_wait(port: HANDLE, overlapped: &OVERLAPPED) {
+        let mut transferred: u32 = 0;
+        unsafe {
+            let _ = CancelIoEx(port, Some(overlapped));
+            let _ = GetOverlappedResult(port, overlapped, &mut transferred, true);
+        }
     }
 
     fn sleep_interruptible(
