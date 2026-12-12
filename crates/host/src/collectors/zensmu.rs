@@ -6,8 +6,8 @@
 //! (matching `CoreMetricsSample`) is present.
 
 use std::collections::BTreeMap;
-use std::io::Read;
-use std::process::{Command, Stdio};
+use std::io::{self, Read};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
@@ -17,6 +17,9 @@ use vmsensors_protocol::{SensorKind, SensorReading, TelemetryFrame};
 use crate::config::ZensmuConfig;
 
 use super::{ensure_package, upsert_core, Collector};
+
+const MAX_STDOUT_BYTES: usize = 256 * 1024;
+const MAX_STDERR_BYTES: usize = 16 * 1024;
 
 /// Upstream `brauliobo/zensmu` `TelemetrySnapshot` subset + optional `cores` array.
 #[derive(Debug, Deserialize)]
@@ -83,7 +86,7 @@ impl ZensmuCollector {
     }
 
     fn run_command(&self) -> Result<String> {
-        let mut child = Command::new(&self.binary)
+        let child = Command::new(&self.binary)
             .args(["telemetry", "--json"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -91,37 +94,154 @@ impl ZensmuCollector {
             .spawn()
             .with_context(|| format!("failed to spawn {}", self.binary))?;
 
-        let deadline = Instant::now() + self.timeout;
-        loop {
-            match child.try_wait()? {
-                Some(status) => {
-                    let mut stdout = String::new();
-                    if let Some(mut out) = child.stdout.take() {
-                        out.read_to_string(&mut stdout)?;
-                    }
-                    if !status.success() {
-                        let mut stderr = String::new();
-                        if let Some(mut err) = child.stderr.take() {
-                            let _ = err.read_to_string(&mut stderr);
-                        }
-                        bail!("{} exited with {}: {}", self.binary, status, stderr.trim());
-                    }
-                    return Ok(stdout);
-                }
-                None => {
-                    if Instant::now() >= deadline {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        bail!(
-                            "{} telemetry --json timed out after {}ms",
-                            self.binary,
-                            self.timeout.as_millis()
-                        );
-                    }
-                    std::thread::sleep(Duration::from_millis(10));
+        run_child_with_deadline(child, &self.binary, self.timeout)
+    }
+}
+
+#[cfg(unix)]
+fn set_nonblocking(fd: std::os::unix::io::RawFd) -> io::Result<()> {
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn drain_nonblocking(
+    pipe: &mut impl Read,
+    out: &mut Vec<u8>,
+    max_bytes: usize,
+) -> io::Result<bool> {
+    let mut buf = [0u8; 4096];
+    loop {
+        match pipe.read(&mut buf) {
+            Ok(0) => return Ok(true),
+            Ok(n) => {
+                let remaining_cap = max_bytes.saturating_sub(out.len());
+                if remaining_cap > 0 {
+                    out.extend_from_slice(&buf[..n.min(remaining_cap)]);
                 }
             }
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
         }
+    }
+}
+
+#[cfg(unix)]
+fn run_child_with_deadline(mut child: Child, label: &str, timeout: Duration) -> Result<String> {
+    use std::os::unix::io::AsRawFd;
+
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+    if let Some(ref out) = stdout_pipe {
+        set_nonblocking(out.as_raw_fd()).context("failed to set zensmu stdout non-blocking")?;
+    }
+    if let Some(ref err) = stderr_pipe {
+        set_nonblocking(err.as_raw_fd()).context("failed to set zensmu stderr non-blocking")?;
+    }
+
+    let mut stdout_bytes = Vec::new();
+    let mut stderr_bytes = Vec::new();
+    let mut status: Option<ExitStatus> = None;
+    let deadline = Instant::now() + timeout;
+
+    loop {
+        if let Some(ref mut out) = stdout_pipe {
+            if drain_nonblocking(out, &mut stdout_bytes, MAX_STDOUT_BYTES)? {
+                stdout_pipe = None;
+            }
+        }
+        if let Some(ref mut err) = stderr_pipe {
+            if drain_nonblocking(err, &mut stderr_bytes, MAX_STDERR_BYTES)? {
+                stderr_pipe = None;
+            }
+        }
+        if status.is_none() {
+            status = child.try_wait()?;
+        }
+
+        if let (Some(exit), true, true) = (status, stdout_pipe.is_none(), stderr_pipe.is_none()) {
+            if !exit.success() {
+                let stderr = String::from_utf8_lossy(&stderr_bytes);
+                bail!("{label} exited with {exit}: {}", stderr.trim());
+            }
+            return String::from_utf8(stdout_bytes)
+                .context("zensmu stdout contained invalid UTF-8");
+        }
+
+        let now = Instant::now();
+        if now >= deadline {
+            if status.is_none() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            bail!(
+                "{label} telemetry --json timed out after {}ms",
+                timeout.as_millis()
+            );
+        }
+
+        let remaining_ms = deadline
+            .saturating_duration_since(now)
+            .min(Duration::from_millis(10))
+            .as_millis()
+            .max(1) as libc::c_int;
+
+        let mut fds = [
+            libc::pollfd {
+                fd: stdout_pipe.as_ref().map_or(-1, AsRawFd::as_raw_fd),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: stderr_pipe.as_ref().map_or(-1, AsRawFd::as_raw_fd),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+
+        if fds[0].fd >= 0 || fds[1].fd >= 0 {
+            let _ =
+                unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, remaining_ms) };
+        } else {
+            std::thread::sleep(Duration::from_millis(remaining_ms as u64));
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn run_child_with_deadline(mut child: Child, label: &str, timeout: Duration) -> Result<String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            let mut stdout = String::new();
+            if let Some(mut out) = child.stdout.take() {
+                out.read_to_string(&mut stdout)?;
+            }
+            if !status.success() {
+                let mut stderr = String::new();
+                if let Some(mut err) = child.stderr.take() {
+                    let _ = err.read_to_string(&mut stderr);
+                }
+                bail!("{label} exited with {status}: {}", stderr.trim());
+            }
+            return Ok(stdout);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!(
+                "{label} telemetry --json timed out after {}ms",
+                timeout.as_millis()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -313,5 +433,30 @@ mod tests {
         // so verify error propagation cleanly without panicking.
         let mut frame = TelemetryFrame::new(1000);
         assert!(collector.collect(&mut frame).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn enforces_deadline_even_when_grandchild_inherits_stdout() {
+        let child = Command::new("/bin/sh")
+            .args(["-c", "sleep 5 & echo partial"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn /bin/sh");
+
+        let start = Instant::now();
+        let res = run_child_with_deadline(child, "sh-wrapper", Duration::from_millis(150));
+        let elapsed = start.elapsed();
+
+        assert!(
+            res.is_err(),
+            "expected timeout when grandchild holds stdout"
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "read exceeded deadline (elapsed={elapsed:?})"
+        );
     }
 }
