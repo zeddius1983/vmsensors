@@ -1,0 +1,110 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-linux:
+    name: Build Linux static tarball (x86_64-musl)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (musl)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build static vmsensors-host
+        env:
+          RUSTFLAGS: "-C linker-flavor=ld.lld -C linker=rust-lld"
+        run: cargo build --release --target x86_64-unknown-linux-musl -p vmsensors-host
+
+      - name: Package Linux tarball
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          PKG="vmsensors-host-${TAG}-linux-x86_64"
+          mkdir -p "dist/${PKG}"
+          cp target/x86_64-unknown-linux-musl/release/vmsensors-host "dist/${PKG}/"
+          cp packaging/linux/vmsensors-host.service "dist/${PKG}/"
+          cp packaging/linux/host.example.toml "dist/${PKG}/"
+          cp README.md "dist/${PKG}/"
+          tar -C dist -czf "dist/${PKG}.tar.gz" "${PKG}"
+
+      - name: Upload Linux release archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: dist/*.tar.gz
+
+  build-windows:
+    name: Build Windows zip (x86_64-msvc + Perflib resources)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build vmsensors-win (with ctrpp.exe / rc.exe)
+        run: cargo build --release -p vmsensors-win
+
+      - name: Package Windows zip
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $pkg = "vmsensors-win-$tag-windows-x86_64"
+          $dir = "dist\$pkg"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Copy-Item target\release\vmsensors-win.exe $dir\
+          Copy-Item manifest\vmsensors.man $dir\
+          Copy-Item packaging\windows\install.ps1 $dir\
+          Copy-Item packaging\windows\uninstall.ps1 $dir\
+          Copy-Item packaging\windows\guest.example.toml $dir\
+          Copy-Item README.md $dir\
+          Compress-Archive -Path "$dir\*" -DestinationPath "dist\$pkg.zip" -Force
+
+      - name: Upload Windows release archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist/*.zip
+
+  publish:
+    name: Publish GitHub Release
+    needs: [build-linux, build-windows]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-files
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-files
+        run: sha256sum *.tar.gz *.zip > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-files/*.tar.gz
+            release-files/*.zip
+            release-files/SHA256SUMS.txt
