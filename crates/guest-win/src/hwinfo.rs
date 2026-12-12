@@ -7,6 +7,8 @@
 //! When running interactively (`--console`), falls back to `HKEY_CURRENT_USER` if
 //! `WTSQueryUserToken` is unavailable without `SE_TCB_NAME`.
 
+use std::collections::HashMap;
+
 use vmsensors_protocol::{SensorKind, TelemetryFrame};
 
 /// Single HWiNFO64 Custom Sensor registry entry.
@@ -22,232 +24,247 @@ pub struct HwinfoEntry {
     pub value: String,
 }
 
-/// Projects a [`TelemetryFrame`] into HWiNFO64 Custom Sensor registry entries.
-#[must_use]
-pub fn build_hwinfo_entries(frame: &TelemetryFrame) -> Vec<HwinfoEntry> {
-    let mut entries = Vec::new();
+/// Stateful mapper that allocates stable HWiNFO64 `<Type><Index>` subkeys across frames.
+///
+/// Once a sensor ID (e.g. `"nvme0:composite"` or `"core:0:clock"`) is assigned an index
+/// within its `(group, type_prefix)`, it keeps that exact subkey across subsequent frames
+/// even if an earlier sensor transiently disappears.
+#[derive(Debug, Default)]
+pub struct HwinfoMapper {
+    assigned: HashMap<(&'static str, &'static str, String), u32>,
+    next_index: HashMap<(&'static str, &'static str), u32>,
+}
 
-    // 1. Host CPU Package
-    if let Some(pkg) = &frame.cpu_package {
-        let group = "Host CPU Package";
-        let mut temp_idx = 0u32;
-        let mut power_idx = 0u32;
-        let mut current_idx = 0u32;
-        let mut clock_idx = 0u32;
-        let mut usage_idx = 0u32;
-
-        if let Some(t) = pkg.temp_c.filter(|v| v.is_finite()) {
-            entries.push(HwinfoEntry {
-                group,
-                subkey: format!("Temp{temp_idx}"),
-                name: "Package Temperature".to_string(),
-                value: format!("{t:.1}"),
-            });
-            temp_idx += 1;
-        }
-        let _ = temp_idx;
-
-        if let Some(w) = pkg.power_w.filter(|v| v.is_finite()) {
-            entries.push(HwinfoEntry {
-                group,
-                subkey: format!("Power{power_idx}"),
-                name: "Package Power".to_string(),
-                value: format!("{w:.2}"),
-            });
-            power_idx += 1;
-        }
-        if let Some(ppt) = pkg.ppt_w.filter(|v| v.is_finite()) {
-            entries.push(HwinfoEntry {
-                group,
-                subkey: format!("Power{power_idx}"),
-                name: "PPT".to_string(),
-                value: format!("{ppt:.2}"),
-            });
-            power_idx += 1;
-        }
-        if let Some(soc) = pkg.soc_power_w.filter(|v| v.is_finite()) {
-            entries.push(HwinfoEntry {
-                group,
-                subkey: format!("Power{power_idx}"),
-                name: "SoC Power".to_string(),
-                value: format!("{soc:.2}"),
-            });
-        }
-        if let Some(tdc) = pkg.tdc_a.filter(|v| v.is_finite()) {
-            entries.push(HwinfoEntry {
-                group,
-                subkey: format!("Current{current_idx}"),
-                name: "TDC".to_string(),
-                value: format!("{tdc:.2}"),
-            });
-            current_idx += 1;
-        }
-        if let Some(edc) = pkg.edc_a.filter(|v| v.is_finite()) {
-            entries.push(HwinfoEntry {
-                group,
-                subkey: format!("Current{current_idx}"),
-                name: "EDC".to_string(),
-                value: format!("{edc:.2}"),
-            });
-        }
-        if let Some(mhz) = pkg.peak_freq_mhz {
-            entries.push(HwinfoEntry {
-                group,
-                subkey: format!("Clock{clock_idx}"),
-                name: "Peak Frequency".to_string(),
-                value: mhz.to_string(),
-            });
-            clock_idx += 1;
-        }
-        let _ = clock_idx;
-
-        if let Some(load) = pkg.load_pct.filter(|v| v.is_finite()) {
-            entries.push(HwinfoEntry {
-                group,
-                subkey: format!("Usage{usage_idx}"),
-                name: "Total CPU Load".to_string(),
-                value: format!("{load:.1}"),
-            });
-            usage_idx += 1;
-        }
-        let _ = usage_idx;
+impl HwinfoMapper {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
     }
 
-    // 2. Host CPU Cores
-    if !frame.cpu_cores.is_empty() {
-        let group = "Host CPU Cores";
-        let mut clock_idx = 0u32;
-        let mut temp_idx = 0u32;
-        let mut usage_idx = 0u32;
-        let mut volt_idx = 0u32;
-        let mut power_idx = 0u32;
+    fn subkey(
+        &mut self,
+        group: &'static str,
+        type_prefix: &'static str,
+        stable_id: &str,
+    ) -> String {
+        let key = (group, type_prefix, stable_id.to_string());
+        let idx = if let Some(&existing) = self.assigned.get(&key) {
+            existing
+        } else {
+            let next = self.next_index.entry((group, type_prefix)).or_insert(0);
+            let idx = *next;
+            *next += 1;
+            self.assigned.insert(key, idx);
+            idx
+        };
+        format!("{type_prefix}{idx}")
+    }
 
-        for core in &frame.cpu_cores {
-            if let Some(mhz) = core.freq_mhz {
+    /// Projects a [`TelemetryFrame`] into HWiNFO64 entries using stable subkeys.
+    pub fn project(&mut self, frame: &TelemetryFrame) -> Vec<HwinfoEntry> {
+        let mut entries = Vec::new();
+
+        // 1. Host CPU Package (fixed stable slots)
+        if let Some(pkg) = &frame.cpu_package {
+            let group = "Host CPU Package";
+
+            if let Some(t) = pkg.temp_c.filter(|v| v.is_finite()) {
                 entries.push(HwinfoEntry {
                     group,
-                    subkey: format!("Clock{clock_idx}"),
-                    name: format!("Core {:02} Clock", core.id),
-                    value: mhz.to_string(),
-                });
-                clock_idx += 1;
-            }
-            if let Some(eff) = core.eff_freq_mhz {
-                entries.push(HwinfoEntry {
-                    group,
-                    subkey: format!("Clock{clock_idx}"),
-                    name: format!("Core {:02} Effective Clock", core.id),
-                    value: eff.to_string(),
-                });
-                clock_idx += 1;
-            }
-            if let Some(t) = core.temp_c.filter(|v| v.is_finite()) {
-                entries.push(HwinfoEntry {
-                    group,
-                    subkey: format!("Temp{temp_idx}"),
-                    name: format!("Core {:02} Temperature", core.id),
+                    subkey: self.subkey(group, "Temp", "pkg:temp"),
+                    name: "Package Temperature".to_string(),
                     value: format!("{t:.1}"),
                 });
-                temp_idx += 1;
             }
-            if let Some(load) = core.load_pct.filter(|v| v.is_finite()) {
+            if let Some(w) = pkg.power_w.filter(|v| v.is_finite()) {
                 entries.push(HwinfoEntry {
                     group,
-                    subkey: format!("Usage{usage_idx}"),
-                    name: format!("Core {:02} Load", core.id),
+                    subkey: self.subkey(group, "Power", "pkg:power"),
+                    name: "Package Power".to_string(),
+                    value: format!("{w:.2}"),
+                });
+            }
+            if let Some(ppt) = pkg.ppt_w.filter(|v| v.is_finite()) {
+                entries.push(HwinfoEntry {
+                    group,
+                    subkey: self.subkey(group, "Power", "pkg:ppt"),
+                    name: "PPT".to_string(),
+                    value: format!("{ppt:.2}"),
+                });
+            }
+            if let Some(soc) = pkg.soc_power_w.filter(|v| v.is_finite()) {
+                entries.push(HwinfoEntry {
+                    group,
+                    subkey: self.subkey(group, "Power", "pkg:soc_power"),
+                    name: "SoC Power".to_string(),
+                    value: format!("{soc:.2}"),
+                });
+            }
+            if let Some(tdc) = pkg.tdc_a.filter(|v| v.is_finite()) {
+                entries.push(HwinfoEntry {
+                    group,
+                    subkey: self.subkey(group, "Current", "pkg:tdc"),
+                    name: "TDC".to_string(),
+                    value: format!("{tdc:.2}"),
+                });
+            }
+            if let Some(edc) = pkg.edc_a.filter(|v| v.is_finite()) {
+                entries.push(HwinfoEntry {
+                    group,
+                    subkey: self.subkey(group, "Current", "pkg:edc"),
+                    name: "EDC".to_string(),
+                    value: format!("{edc:.2}"),
+                });
+            }
+            if let Some(mhz) = pkg.peak_freq_mhz {
+                entries.push(HwinfoEntry {
+                    group,
+                    subkey: self.subkey(group, "Clock", "pkg:peak_freq"),
+                    name: "Peak Frequency".to_string(),
+                    value: mhz.to_string(),
+                });
+            }
+            if let Some(load) = pkg.load_pct.filter(|v| v.is_finite()) {
+                entries.push(HwinfoEntry {
+                    group,
+                    subkey: self.subkey(group, "Usage", "pkg:load"),
+                    name: "Total CPU Load".to_string(),
                     value: format!("{load:.1}"),
                 });
-                usage_idx += 1;
-            }
-            if let Some(mv) = core.voltage_mv {
-                entries.push(HwinfoEntry {
-                    group,
-                    subkey: format!("Volt{volt_idx}"),
-                    name: format!("Core {:02} Voltage", core.id),
-                    value: format!("{:.3}", f64::from(mv) / 1000.0),
-                });
-                volt_idx += 1;
-            }
-            if let Some(mw) = core.power_mw {
-                entries.push(HwinfoEntry {
-                    group,
-                    subkey: format!("Power{power_idx}"),
-                    name: format!("Core {:02} Power", core.id),
-                    value: format!("{:.2}", f64::from(mw) / 1000.0),
-                });
-                power_idx += 1;
             }
         }
+
+        // 2. Host CPU Cores (keyed by core ID + metric)
+        if !frame.cpu_cores.is_empty() {
+            let group = "Host CPU Cores";
+
+            for core in &frame.cpu_cores {
+                if let Some(mhz) = core.freq_mhz {
+                    let id = format!("core:{}:clock", core.id);
+                    entries.push(HwinfoEntry {
+                        group,
+                        subkey: self.subkey(group, "Clock", &id),
+                        name: format!("Core {:02} Clock", core.id),
+                        value: mhz.to_string(),
+                    });
+                }
+                if let Some(eff) = core.eff_freq_mhz {
+                    let id = format!("core:{}:eff_clock", core.id);
+                    entries.push(HwinfoEntry {
+                        group,
+                        subkey: self.subkey(group, "Clock", &id),
+                        name: format!("Core {:02} Effective Clock", core.id),
+                        value: eff.to_string(),
+                    });
+                }
+                if let Some(t) = core.temp_c.filter(|v| v.is_finite()) {
+                    let id = format!("core:{}:temp", core.id);
+                    entries.push(HwinfoEntry {
+                        group,
+                        subkey: self.subkey(group, "Temp", &id),
+                        name: format!("Core {:02} Temperature", core.id),
+                        value: format!("{t:.1}"),
+                    });
+                }
+                if let Some(load) = core.load_pct.filter(|v| v.is_finite()) {
+                    let id = format!("core:{}:load", core.id);
+                    entries.push(HwinfoEntry {
+                        group,
+                        subkey: self.subkey(group, "Usage", &id),
+                        name: format!("Core {:02} Load", core.id),
+                        value: format!("{load:.1}"),
+                    });
+                }
+                if let Some(mv) = core.voltage_mv {
+                    let id = format!("core:{}:volt", core.id);
+                    entries.push(HwinfoEntry {
+                        group,
+                        subkey: self.subkey(group, "Volt", &id),
+                        name: format!("Core {:02} Voltage", core.id),
+                        value: format!("{:.3}", f64::from(mv) / 1000.0),
+                    });
+                }
+                if let Some(mw) = core.power_mw {
+                    let id = format!("core:{}:power", core.id);
+                    entries.push(HwinfoEntry {
+                        group,
+                        subkey: self.subkey(group, "Power", &id),
+                        name: format!("Core {:02} Power", core.id),
+                        value: format!("{:.2}", f64::from(mw) / 1000.0),
+                    });
+                }
+            }
+        }
+
+        // 3. Storage, Fans, and Generic Sensors (keyed by SensorReading.id)
+        for reading in &frame.sensors {
+            if !reading.value.is_finite() {
+                continue;
+            }
+            let name = if reading.label.trim().is_empty() {
+                reading.id.clone()
+            } else {
+                reading.label.trim().to_string()
+            };
+
+            match reading.kind {
+                SensorKind::StorageTemp => {
+                    let group = "Host Storage";
+                    entries.push(HwinfoEntry {
+                        group,
+                        subkey: self.subkey(group, "Temp", &reading.id),
+                        name,
+                        value: format!("{:.1}", reading.value),
+                    });
+                }
+                SensorKind::FanRpm => {
+                    let group = "Host Fans";
+                    entries.push(HwinfoEntry {
+                        group,
+                        subkey: self.subkey(group, "Fan", &reading.id),
+                        name,
+                        value: format!("{:.0}", reading.value.max(0.0)),
+                    });
+                }
+                SensorKind::Temperature => {
+                    let group = "Host Sensors";
+                    entries.push(HwinfoEntry {
+                        group,
+                        subkey: self.subkey(group, "Temp", &reading.id),
+                        name,
+                        value: format!("{:.1}", reading.value),
+                    });
+                }
+                SensorKind::VoltageMv => {
+                    // HWiNFO64 `Volt*` sensors expect Volts (V).
+                    let group = "Host Sensors";
+                    entries.push(HwinfoEntry {
+                        group,
+                        subkey: self.subkey(group, "Volt", &reading.id),
+                        name,
+                        value: format!("{:.3}", reading.value / 1000.0),
+                    });
+                }
+                SensorKind::PowerW => {
+                    let group = "Host Sensors";
+                    entries.push(HwinfoEntry {
+                        group,
+                        subkey: self.subkey(group, "Power", &reading.id),
+                        name,
+                        value: format!("{:.2}", reading.value),
+                    });
+                }
+            }
+        }
+
+        entries
     }
+}
 
-    // 3. Storage, Fans, and Generic Sensors
-    let mut storage_temp_idx = 0u32;
-    let mut fan_idx = 0u32;
-    let mut sensor_temp_idx = 0u32;
-    let mut sensor_volt_idx = 0u32;
-    let mut sensor_power_idx = 0u32;
-
-    for reading in &frame.sensors {
-        if !reading.value.is_finite() {
-            continue;
-        }
-        let name = if reading.label.trim().is_empty() {
-            reading.id.clone()
-        } else {
-            reading.label.trim().to_string()
-        };
-
-        match reading.kind {
-            SensorKind::StorageTemp => {
-                entries.push(HwinfoEntry {
-                    group: "Host Storage",
-                    subkey: format!("Temp{storage_temp_idx}"),
-                    name,
-                    value: format!("{:.1}", reading.value),
-                });
-                storage_temp_idx += 1;
-            }
-            SensorKind::FanRpm => {
-                entries.push(HwinfoEntry {
-                    group: "Host Fans",
-                    subkey: format!("Fan{fan_idx}"),
-                    name,
-                    value: format!("{:.0}", reading.value.max(0.0)),
-                });
-                fan_idx += 1;
-            }
-            SensorKind::Temperature => {
-                entries.push(HwinfoEntry {
-                    group: "Host Sensors",
-                    subkey: format!("Temp{sensor_temp_idx}"),
-                    name,
-                    value: format!("{:.1}", reading.value),
-                });
-                sensor_temp_idx += 1;
-            }
-            SensorKind::VoltageMv => {
-                // HWiNFO64 `Volt*` sensors expect Volts (V).
-                entries.push(HwinfoEntry {
-                    group: "Host Sensors",
-                    subkey: format!("Volt{sensor_volt_idx}"),
-                    name,
-                    value: format!("{:.3}", reading.value / 1000.0),
-                });
-                sensor_volt_idx += 1;
-            }
-            SensorKind::PowerW => {
-                entries.push(HwinfoEntry {
-                    group: "Host Sensors",
-                    subkey: format!("Power{sensor_power_idx}"),
-                    name,
-                    value: format!("{:.2}", reading.value),
-                });
-                sensor_power_idx += 1;
-            }
-        }
-    }
-
-    entries
+/// Projects a single [`TelemetryFrame`] into HWiNFO64 Custom Sensor registry entries.
+#[must_use]
+pub fn build_hwinfo_entries(frame: &TelemetryFrame) -> Vec<HwinfoEntry> {
+    HwinfoMapper::new().project(frame)
 }
 
 #[cfg(windows)]
@@ -268,7 +285,7 @@ mod imp {
     };
     use windows::Win32::System::RemoteDesktop::{WTSGetActiveConsoleSessionId, WTSQueryUserToken};
 
-    use super::{build_hwinfo_entries, HwinfoEntry};
+    use super::{HwinfoEntry, HwinfoMapper};
     use crate::perflib::TelemetryExporter;
 
     const CUSTOM_SUBKEY: &str = r"Software\HWiNFO64\Sensors\Custom";
@@ -284,6 +301,7 @@ mod imp {
     pub struct HwinfoExporter {
         prefer_current_user_fallback: bool,
         last_target: Option<TargetHive>,
+        mapper: HwinfoMapper,
         known_names: HashMap<String, String>,
         active_paths: HashSet<String>,
     }
@@ -298,6 +316,7 @@ mod imp {
             Self {
                 prefer_current_user_fallback,
                 last_target: None,
+                mapper: HwinfoMapper::new(),
                 known_names: HashMap::new(),
                 active_paths: HashSet::new(),
             }
@@ -352,10 +371,11 @@ mod imp {
                 info!(?target, "HWiNFO64 registry target resolved");
                 self.known_names.clear();
                 self.active_paths.clear();
+                self.mapper = HwinfoMapper::new();
                 self.last_target = Some(target.clone());
             }
 
-            let entries = build_hwinfo_entries(frame);
+            let entries = self.mapper.project(frame);
             let mut new_paths = HashSet::with_capacity(entries.len());
 
             for entry in &entries {
@@ -620,5 +640,56 @@ mod tests {
             name: "iGPU PPT".into(),
             value: "22.50".into(),
         }));
+    }
+
+    #[test]
+    fn keeps_sensor_subkeys_stable_when_earlier_sensor_disappears() {
+        let mut mapper = HwinfoMapper::new();
+
+        let frame1 = TelemetryFrame {
+            v: 1,
+            ts_ms: 1000,
+            cpu_package: None,
+            cpu_cores: Vec::new(),
+            sensors: vec![
+                SensorReading {
+                    id: "nvme0:composite".into(),
+                    chip: "nvme".into(),
+                    label: "nvme0 Composite".into(),
+                    kind: SensorKind::StorageTemp,
+                    value: 40.0,
+                },
+                SensorReading {
+                    id: "nvme1:composite".into(),
+                    chip: "nvme".into(),
+                    label: "nvme1 Composite".into(),
+                    kind: SensorKind::StorageTemp,
+                    value: 35.0,
+                },
+            ],
+        };
+        let e1 = mapper.project(&frame1);
+        assert_eq!(e1[0].subkey, "Temp0");
+        assert_eq!(e1[1].subkey, "Temp1");
+
+        // Drive 0 transiently disappears in frame 2; Drive 1 must remain at Temp1.
+        let frame2 = TelemetryFrame {
+            v: 1,
+            ts_ms: 2000,
+            cpu_package: None,
+            cpu_cores: Vec::new(),
+            sensors: vec![SensorReading {
+                id: "nvme1:composite".into(),
+                chip: "nvme".into(),
+                label: "nvme1 Composite".into(),
+                kind: SensorKind::StorageTemp,
+                value: 36.5,
+            }],
+        };
+        let e2 = mapper.project(&frame2);
+        assert_eq!(e2.len(), 1);
+        assert_eq!(e2[0].name, "nvme1 Composite");
+        assert_eq!(e2[0].subkey, "Temp1");
+        assert_eq!(e2[0].value, "36.5");
     }
 }
