@@ -14,7 +14,7 @@ fn main() {
 
 #[cfg(target_os = "windows")]
 fn compile_perflib_resources() {
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     use std::process::Command;
 
     if std::env::var("VMSENSORS_SKIP_CTRPP").as_deref() == Ok("1") {
