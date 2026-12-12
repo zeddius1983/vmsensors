@@ -60,11 +60,13 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Write-Host "Creating and starting Windows Service '$ServiceName'..."
-& sc.exe create $ServiceName "binPath= `"$ExeDst`" --config `"$ConfigDst`"" start= auto DisplayName= "vmsensors Host Telemetry" | Out-Null
-if ($LASTEXITCODE -ne 0) {
-    throw "sc.exe create failed with exit code $LASTEXITCODE"
-}
-& sc.exe description $ServiceName "Streams Linux hypervisor hardware telemetry over virtio-serial into Windows Performance Counters." | Out-Null
+$binPath = "`"$ExeDst`" --config `"$ConfigDst`""
+New-Service `
+    -Name $ServiceName `
+    -BinaryPathName $binPath `
+    -DisplayName "vmsensors Host Telemetry" `
+    -StartupType Automatic `
+    -Description "Streams Linux hypervisor hardware telemetry over virtio-serial into Windows Performance Counters." | Out-Null
 & sc.exe failure $ServiceName reset= 86400 actions= restart/5000/restart/5000/restart/10000 | Out-Null
 
 Start-Service -Name $ServiceName

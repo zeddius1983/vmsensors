@@ -1,7 +1,7 @@
 # Example configuration for vmsensors-win (%ProgramData%\vmsensors\guest.toml)
 
 # Virtio-serial device path (requires virtio-win vioserial driver)
-port_path = '\\\\.\\Global\\org.vmsensors.v1'
+port_path = '\\.\Global\org.vmsensors.v1'
 
 # Clear/zero active Performance Counters if no valid frame arrives within this window (ms)
 staleness_ms = 5000

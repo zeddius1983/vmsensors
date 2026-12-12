@@ -133,7 +133,7 @@ mod tests {
     #[test]
     fn parses_toml_overrides() {
         let raw = r#"
-port_path = '\\\\.\\Global\\org.vmsensors.v1'
+port_path = '\\.\Global\org.vmsensors.v1'
 staleness_ms = 3000
 reconnect_min_ms = 250
 reconnect_max_ms = 4000
@@ -141,6 +141,7 @@ hwinfo_export = true
 "#;
         let cfg: GuestConfig = toml::from_str(raw).expect("valid TOML");
         cfg.validate().expect("valid config");
+        assert_eq!(cfg.port_path, r"\\.\Global\org.vmsensors.v1");
         assert_eq!(cfg.staleness_ms, 3000);
         assert_eq!(cfg.reconnect_min_ms, 250);
         assert_eq!(cfg.reconnect_max_ms, 4000);
