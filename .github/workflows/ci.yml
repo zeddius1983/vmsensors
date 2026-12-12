@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: Linux (fmt, clippy, test, build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test workspace
+        run: cargo test --workspace
+
+      - name: Build vmsensors-host (release)
+        run: cargo build --release -p vmsensors-host
+
+      - name: Stage Linux bundle
+        run: |
+          mkdir -p dist/linux
+          cp target/release/vmsensors-host dist/linux/
+          cp packaging/linux/vmsensors-host.service dist/linux/
+          cp packaging/linux/host.example.toml dist/linux/
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vmsensors-host-linux-x86_64
+          path: dist/linux/
+
+  windows:
+    name: Windows (clippy, test, ctrpp + Perflib build)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Clippy (protocol + guest-win)
+        run: cargo clippy -p vmsensors-protocol -p vmsensors-win --all-targets -- -D warnings
+
+      - name: Test (protocol + guest-win)
+        run: cargo test -p vmsensors-protocol -p vmsensors-win
+
+      - name: Build vmsensors-win (release with Perflib resources)
+        run: cargo build --release -p vmsensors-win
+
+      - name: Stage Windows bundle
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/windows | Out-Null
+          Copy-Item target/release/vmsensors-win.exe dist/windows/
+          Copy-Item manifest/vmsensors.man dist/windows/
+          Copy-Item packaging/windows/install.ps1 dist/windows/
+          Copy-Item packaging/windows/uninstall.ps1 dist/windows/
+          Copy-Item packaging/windows/guest.example.toml dist/windows/
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vmsensors-win-x86_64
+          path: dist/windows/

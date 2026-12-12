@@ -1,0 +1,36 @@
+[Unit]
+Description=vmsensors Linux hypervisor telemetry daemon
+Documentation=https://github.com/zeddius1983/vmsensors
+After=local-fs.target libvirtd.service
+Wants=libvirtd.service
+
+[Service]
+Type=simple
+User=vmsensors
+Group=libvirt-qemu
+ExecStart=/usr/local/bin/vmsensors-host --config /etc/vmsensors/host.toml
+Restart=on-failure
+RestartSec=2s
+
+# Shared runtime directory for QEMU-bound *.sock channels (/run/vmsensors/<vm>.sock)
+# Preserve directory on stop/restart so live QEMU-bound VM sockets are never deleted.
+RuntimeDirectory=vmsensors
+RuntimeDirectoryMode=0775
+RuntimeDirectoryPreserve=yes
+
+# Minimal impact on isolated VM cores:
+# Pin strictly to housekeeping cores via systemd drop-in or Ansible, e.g.:
+# CPUAffinity=0 1
+Nice=19
+IOSchedulingClass=idle
+CPUSchedulingPolicy=batch
+
+# Basic hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/run/vmsensors
+
+[Install]
+WantedBy=multi-user.target

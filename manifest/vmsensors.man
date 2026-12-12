@@ -1,0 +1,222 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<instrumentationManifest
+    xmlns="http://schemas.microsoft.com/win/2004/08/events"
+    xmlns:win="http://manifests.microsoft.com/win/2004/08/windows/events"
+    xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <instrumentation>
+    <counters
+        xmlns="http://schemas.microsoft.com/win/2005/12/counters"
+        schemaVersion="1.1">
+      <provider
+          callback="default"
+          applicationIdentity="C:\Program Files\vmsensors\vmsensors-win.exe"
+          providerType="userMode"
+          providerName="vmsensors"
+          providerGuid="{6f8b3c10-4e2a-4b91-9a10-5c8e2f4a0000}"
+          symbol="VMSENSORS_PROVIDER">
+
+        <!-- 1. Host CPU Package (single instance) -->
+        <counterSet
+            guid="{6f8b3c10-4e2a-4b91-9a10-5c8e2f4a0001}"
+            uri="org.vmsensors.HostCpuPackage"
+            name="Host CPU Package"
+            description="Aggregate Linux hypervisor CPU package telemetry."
+            symbol="HostCpuPackageSet"
+            instances="single">
+          <counter
+              id="1"
+              uri="org.vmsensors.HostCpuPackage.LoadPct"
+              name="Load (%)"
+              description="Aggregate host CPU utilization percentage."
+              type="perf_counter_rawcount"
+              detailLevel="standard"
+              defaultScale="0"/>
+          <counter
+              id="2"
+              uri="org.vmsensors.HostCpuPackage.TempDeciC"
+              name="Temperature (0.1 C)"
+              description="Host CPU package temperature in tenths of a degree Celsius."
+              type="perf_counter_rawcount"
+              detailLevel="standard"
+              defaultScale="-1"/>
+          <counter
+              id="3"
+              uri="org.vmsensors.HostCpuPackage.PowerMw"
+              name="Power (mW)"
+              description="Host CPU package power consumption in milliwatts."
+              type="perf_counter_rawcount"
+              detailLevel="standard"
+              defaultScale="0"/>
+          <counter
+              id="4"
+              uri="org.vmsensors.HostCpuPackage.PptMw"
+              name="PPT (mW)"
+              description="AMD Package Power Tracking (PPT) in milliwatts."
+              type="perf_counter_rawcount"
+              detailLevel="standard"
+              defaultScale="0"/>
+          <counter
+              id="5"
+              uri="org.vmsensors.HostCpuPackage.TdcMa"
+              name="TDC (mA)"
+              description="AMD Thermal Design Current (TDC) in milliamperes."
+              type="perf_counter_rawcount"
+              detailLevel="standard"
+              defaultScale="0"/>
+          <counter
+              id="6"
+              uri="org.vmsensors.HostCpuPackage.EdcMa"
+              name="EDC (mA)"
+              description="AMD Electrical Design Current (EDC) in milliamperes."
+              type="perf_counter_rawcount"
+              detailLevel="standard"
+              defaultScale="0"/>
+          <counter
+              id="7"
+              uri="org.vmsensors.HostCpuPackage.SocPowerMw"
+              name="SoC Power (mW)"
+              description="Host CPU SoC power consumption in milliwatts."
+              type="perf_counter_rawcount"
+              detailLevel="standard"
+              defaultScale="0"/>
+          <counter
+              id="8"
+              uri="org.vmsensors.HostCpuPackage.PeakFreqMhz"
+              name="Peak Frequency (MHz)"
+              description="Peak active host CPU core clock in MHz."
+              type="perf_counter_rawcount"
+              detailLevel="standard"
+              defaultScale="0"/>
+        </counterSet>
+
+        <!-- 2. Host CPU Core (multiple instances: Core 00 .. Core N) -->
+        <counterSet
+            guid="{6f8b3c10-4e2a-4b91-9a10-5c8e2f4a0002}"
+            uri="org.vmsensors.HostCpuCore"
+            name="Host CPU Core"
+            description="Per-core Linux hypervisor CPU telemetry."
+            symbol="HostCpuCoreSet"
+            instances="multiple">
+          <counter
+              id="1"
+              uri="org.vmsensors.HostCpuCore.FreqMhz"
+              name="Frequency (MHz)"
+              description="Host CPU core frequency in MHz."
+              type="perf_counter_rawcount"
+              detailLevel="standard"
+              defaultScale="0"/>
+          <counter
+              id="2"
+              uri="org.vmsensors.HostCpuCore.EffFreqMhz"
+              name="Effective Frequency (MHz)"
+              description="Host CPU core effective frequency in MHz."
+              type="perf_counter_rawcount"
+              detailLevel="standard"
+              defaultScale="0"/>
+          <counter
+              id="3"
+              uri="org.vmsensors.HostCpuCore.TempDeciC"
+              name="Temperature (0.1 C)"
+              description="Host CPU core temperature in tenths of a degree Celsius."
+              type="perf_counter_rawcount"
+              detailLevel="standard"
+              defaultScale="-1"/>
+          <counter
+              id="4"
+              uri="org.vmsensors.HostCpuCore.LoadPct"
+              name="Load (%)"
+              description="Host CPU core utilization percentage."
+              type="perf_counter_rawcount"
+              detailLevel="standard"
+              defaultScale="0"/>
+          <counter
+              id="5"
+              uri="org.vmsensors.HostCpuCore.VoltageMv"
+              name="Voltage (mV)"
+              description="Host CPU core voltage in millivolts."
+              type="perf_counter_rawcount"
+              detailLevel="standard"
+              defaultScale="0"/>
+          <counter
+              id="6"
+              uri="org.vmsensors.HostCpuCore.PowerMw"
+              name="Power (mW)"
+              description="Host CPU core power consumption in milliwatts."
+              type="perf_counter_rawcount"
+              detailLevel="standard"
+              defaultScale="0"/>
+        </counterSet>
+
+        <!-- 3. Host Storage (multiple instances: NVMe / drive temperatures) -->
+        <counterSet
+            guid="{6f8b3c10-4e2a-4b91-9a10-5c8e2f4a0003}"
+            uri="org.vmsensors.HostStorage"
+            name="Host Storage"
+            description="Linux hypervisor NVMe and drive temperature sensors."
+            symbol="HostStorageSet"
+            instances="multiple">
+          <counter
+              id="1"
+              uri="org.vmsensors.HostStorage.TempDeciC"
+              name="Temperature (0.1 C)"
+              description="Storage drive temperature in tenths of a degree Celsius."
+              type="perf_counter_rawcount"
+              detailLevel="standard"
+              defaultScale="-1"/>
+        </counterSet>
+
+        <!-- 4. Host Fans (multiple instances: chassis / CPU / pump fans) -->
+        <counterSet
+            guid="{6f8b3c10-4e2a-4b91-9a10-5c8e2f4a0004}"
+            uri="org.vmsensors.HostFans"
+            name="Host Fans"
+            description="Linux hypervisor fan speed sensors."
+            symbol="HostFansSet"
+            instances="multiple">
+          <counter
+              id="1"
+              uri="org.vmsensors.HostFans.SpeedRpm"
+              name="Speed (RPM)"
+              description="Fan rotational speed in RPM."
+              type="perf_counter_rawcount"
+              detailLevel="standard"
+              defaultScale="0"/>
+        </counterSet>
+
+        <!-- 5. Host Sensors (multiple instances: generic temp / voltage / power) -->
+        <counterSet
+            guid="{6f8b3c10-4e2a-4b91-9a10-5c8e2f4a0005}"
+            uri="org.vmsensors.HostSensors"
+            name="Host Sensors"
+            description="Generic Linux hypervisor motherboard, voltage, and power sensors."
+            symbol="HostSensorsSet"
+            instances="multiple">
+          <counter
+              id="1"
+              uri="org.vmsensors.HostSensors.TempDeciC"
+              name="Temperature (0.1 C)"
+              description="Sensor temperature in tenths of a degree Celsius."
+              type="perf_counter_rawcount"
+              detailLevel="standard"
+              defaultScale="-1"/>
+          <counter
+              id="2"
+              uri="org.vmsensors.HostSensors.VoltageMv"
+              name="Voltage (mV)"
+              description="Sensor voltage in millivolts."
+              type="perf_counter_rawcount"
+              detailLevel="standard"
+              defaultScale="0"/>
+          <counter
+              id="3"
+              uri="org.vmsensors.HostSensors.PowerMw"
+              name="Power (mW)"
+              description="Sensor power consumption in milliwatts."
+              type="perf_counter_rawcount"
+              detailLevel="standard"
+              defaultScale="0"/>
+        </counterSet>
+      </provider>
+    </counters>
+  </instrumentation>
+</instrumentationManifest>

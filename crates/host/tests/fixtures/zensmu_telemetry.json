@@ -1,0 +1,25 @@
+{
+  "codename": "granite-ridge",
+  "table_version": 6423045,
+  "table_size": 2452,
+  "ppt_limit_w": 200.0,
+  "ppt_value_w": 44.213036,
+  "tdc_limit_a": 160.0,
+  "tdc_value_a": 9.939023,
+  "edc_limit_a": 225.0,
+  "edc_value_a": 163.5,
+  "tctl_limit_c": 95.0,
+  "tctl_value_c": 44.2211,
+  "ccd_temps_c": {
+    "1": 35.5,
+    "2": 34.0
+  },
+  "fclk_mhz": 2000.0,
+  "uclk_mhz": 3200.0,
+  "mclk_mhz": 3200.0,
+  "vddcr_soc_v": 1.2472438,
+  "vddcr_misc_v": 1.1131364,
+  "cldo_vddp_v": 0.89983094,
+  "cldo_vddg_iod_v": 1.0481235,
+  "cldo_vddg_ccd_v": 1.0481235
+}

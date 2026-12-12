@@ -1,0 +1,43 @@
+# Example configuration for vmsensors-host (/etc/vmsensors/host.toml)
+
+# Directory watched for QEMU-bound *.sock files
+socket_dir = "/run/vmsensors"
+
+# Telemetry sampling interval in milliseconds (100..=60000)
+interval_ms = 1000
+
+# How often to scan socket_dir for started/stopped VMs (ms)
+socket_scan_ms = 2000
+
+# Per-VM socket write timeout (ms); stalled VMs are dropped and reconnected later
+write_timeout_ms = 500
+
+[cpufreq]
+# Enable /sys/devices/system/cpu/cpu*/cpufreq/scaling_cur_freq polling
+enabled = true
+# Skip cores listed in /sys/devices/system/cpu/nohz_full and isolated.
+# Keep true on VFIO hosts so amd-pstate-epp does not send IPIs to isolated VM cores.
+skip_isolated = true
+
+[zensmu]
+# Omit or leave commented to auto-detect `zensmu` on PATH; set true/false to override.
+# enabled = true
+binary = "zensmu"
+timeout_ms = 500
+
+[hwmon]
+# Recommended on VFIO hosts: allow only the sensors you actually monitor so slow
+# buses like ACPI EC (`asusec:*`) or unused SuperIO channels are not polled every tick.
+# allow = ["nvme*:composite", "nct6799:fan*", "nct6799:temp1", "k10temp:temp1"]
+allow = []
+
+# Optional glob denylist matched against sensor IDs (e.g., avoid slow ACPI EC polling)
+deny = ["asusec:*"]
+
+# How often to re-scan /sys/class/hwmon for added/removed chips (seconds)
+rescan_secs = 30
+
+# Custom display labels keyed by sensor ID
+[hwmon.labels]
+# "nct6799:fan1" = "CPU Fan"
+# "nct6799:fan2" = "AIO Pump"
