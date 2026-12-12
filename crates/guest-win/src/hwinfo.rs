@@ -276,12 +276,13 @@ mod imp {
     use tracing::{debug, info, warn};
     use vmsensors_protocol::TelemetryFrame;
     use windows::core::{PCWSTR, PWSTR};
-    use windows::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL};
+    use windows::Win32::Foundation::{CloseHandle, LocalFree, ERROR_NO_MORE_ITEMS, HANDLE, HLOCAL};
     use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
     use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_USER};
     use windows::Win32::System::Registry::{
-        RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_USERS,
-        KEY_SET_VALUE, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ,
+        RegCloseKey, RegCreateKeyExW, RegEnumKeyExW, RegOpenKeyExW, RegSetValueExW, HKEY,
+        HKEY_CURRENT_USER, HKEY_USERS, KEY_ENUMERATE_SUB_KEYS, KEY_SET_VALUE, KEY_WRITE,
+        REG_OPTION_NON_VOLATILE, REG_SZ,
     };
     use windows::Win32::System::RemoteDesktop::{WTSGetActiveConsoleSessionId, WTSQueryUserToken};
 
@@ -290,6 +291,13 @@ mod imp {
 
     const CUSTOM_SUBKEY: &str = r"Software\HWiNFO64\Sensors\Custom";
     const NO_ACTIVE_SESSION: u32 = 0xFFFF_FFFF;
+    const OWNED_GROUPS: &[&str] = &[
+        "Host CPU Package",
+        "Host CPU Cores",
+        "Host Storage",
+        "Host Fans",
+        "Host Sensors",
+    ];
 
     #[derive(Debug, Clone, PartialEq, Eq)]
     enum TargetHive {
@@ -372,6 +380,9 @@ mod imp {
                 self.known_names.clear();
                 self.active_paths.clear();
                 self.mapper = HwinfoMapper::new();
+                // Zero any persisted pre-restart/pre-crash sensor values in our owned groups
+                // so sensors absent in the new session never display stale values.
+                zero_persisted_groups(&target);
                 self.last_target = Some(target.clone());
             }
 
@@ -407,11 +418,67 @@ mod imp {
                 return Ok(());
             };
 
+            if self.last_target.is_none() {
+                zero_persisted_groups(&target);
+                self.last_target = Some(target);
+                return Ok(());
+            }
+
             for rel in &self.active_paths {
                 zero_path(&target, rel);
             }
 
             Ok(())
+        }
+    }
+
+    fn zero_persisted_groups(target: &TargetHive) {
+        for group in OWNED_GROUPS {
+            let (root, group_subkey) = match target {
+                TargetHive::UserSid(sid) => (HKEY_USERS, format!(r"{sid}\{CUSTOM_SUBKEY}\{group}")),
+                TargetHive::CurrentUser => (HKEY_CURRENT_USER, format!(r"{CUSTOM_SUBKEY}\{group}")),
+            };
+            let wide: Vec<u16> = group_subkey.encode_utf16().chain(Some(0)).collect();
+            let mut hkey = HKEY::default();
+            let status = unsafe {
+                RegOpenKeyExW(
+                    root,
+                    PCWSTR(wide.as_ptr()),
+                    0,
+                    KEY_ENUMERATE_SUB_KEYS,
+                    &mut hkey,
+                )
+            };
+            if status.is_err() {
+                continue;
+            }
+            let group_key = OwnedRegKey(hkey);
+
+            let mut index = 0u32;
+            let mut name_buf = [0u16; 256];
+            loop {
+                let mut name_len = name_buf.len() as u32;
+                let enum_status = unsafe {
+                    RegEnumKeyExW(
+                        group_key.0,
+                        index,
+                        PWSTR(name_buf.as_mut_ptr()),
+                        &mut name_len,
+                        None,
+                        PWSTR::null(),
+                        None,
+                        None,
+                    )
+                };
+                if enum_status == ERROR_NO_MORE_ITEMS || enum_status.is_err() {
+                    break;
+                }
+                let subkey_name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+                if !subkey_name.is_empty() {
+                    zero_path(target, &format!(r"{group}\{subkey_name}"));
+                }
+                index += 1;
+            }
         }
     }
 
