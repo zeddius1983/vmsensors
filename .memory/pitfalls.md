@@ -30,3 +30,5 @@
   - **Mitigation**: `vmsensors-host` uses `#[tokio::main(flavor = "current_thread")]` (1 thread total), skips all polling when 0 VMs are connected, and runs with `Nice=19`, `IOSchedulingClass=idle`, `CPUSchedulingPolicy=batch`, and `CPUAffinity=` (housekeeping cores) in systemd.
 - **Pitfall 3 (Slow ACPI EC & unused SuperIO channels)**: Polling `asusec` (ASUS ACPI EC) holds the global ACPI EC lock and adds tens of milliseconds of kernel I/O per tick; polling dozens of unused `nct6799` registers wastes LPC bus cycles.
   - **Mitigation**: Recommend `deny = ["asusec:*"]` or an explicit `hwmon.allow` list in `host.toml`, and cache `/sys/class/hwmon` paths rather than rescanning every tick.
+- **Pitfall 4 (Systemd `RuntimeDirectory=` deleting live QEMU sockets)**: Without `RuntimeDirectoryPreserve=yes`, stopping or restarting `vmsensors-host.service` causes systemd to delete `/run/vmsensors/*`, removing active QEMU-bound VM sockets.
+  - **Mitigation**: Always set `RuntimeDirectoryPreserve=yes` in `vmsensors-host.service`.

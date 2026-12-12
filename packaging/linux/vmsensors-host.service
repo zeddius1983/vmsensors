@@ -13,8 +13,10 @@ Restart=on-failure
 RestartSec=2s
 
 # Shared runtime directory for QEMU-bound *.sock channels (/run/vmsensors/<vm>.sock)
+# Preserve directory on stop/restart so live QEMU-bound VM sockets are never deleted.
 RuntimeDirectory=vmsensors
-RuntimeDirectoryMode=0770
+RuntimeDirectoryMode=0775
+RuntimeDirectoryPreserve=yes
 
 # Minimal impact on isolated VM cores:
 # Pin strictly to housekeeping cores via systemd drop-in or Ansible, e.g.:
