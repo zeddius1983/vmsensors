@@ -1,0 +1,14 @@
+# Example configuration for vmsensors-win (%ProgramData%\vmsensors\guest.toml)
+
+# Virtio-serial device path (requires virtio-win vioserial driver)
+port_path = '\\\\.\\Global\\org.vmsensors.v1'
+
+# Clear/zero active Performance Counters if no valid frame arrives within this window (ms)
+staleness_ms = 5000
+
+# Exponential reconnect backoff bounds after a disconnect or host daemon restart (ms)
+reconnect_min_ms = 500
+reconnect_max_ms = 5000
+
+# Optional HWiNFO64 Custom Sensors registry exporter (Phase 4)
+hwinfo_export = false

@@ -1,0 +1,22 @@
+# Rust build artifacts
+/target/
+
+# Cargo lockfile (uncomment only for pure library crates; keep tracked for workspace with binaries)
+# Cargo.lock
+
+# macOS metadata
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Editor / IDE directories
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Local environment / scratch
+.env
+.env.local
+*.log
